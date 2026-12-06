@@ -30,9 +30,11 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("dark", true)
         set(v) = p.edit().putBoolean("dark", v).apply()
 
-    /** the live picture in the app (the header's Preview switch) */
+    /** the live picture in the app (the header's Preview switch); off by default: reading and
+     *  translation do not depend on it, and it is the part that works the phone hardest for a
+     *  picture that is not the one being watched on the TV. */
     var preview: Boolean
-        get() = p.getBoolean("preview", true)
+        get() = p.getBoolean("preview", false)
         set(v) = p.edit().putBoolean("preview", v).apply()
 
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */

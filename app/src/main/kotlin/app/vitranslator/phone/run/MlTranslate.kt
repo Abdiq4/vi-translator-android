@@ -113,20 +113,23 @@ object MlTranslate {
      */
     val device = object : DeviceTranslator {
         override fun translate(text: String, lang: String): DeviceTranslation {
-            val name = app.vitranslator.phone.App.core.languages().firstOrNull { it.code == lang }?.name ?: lang
             return when (state(lang)) {
-                State.UNSUPPORTED -> DeviceTranslation("", T("The free local translator has no {lang}: choose another translation service.", "lang" to name))
+                State.UNSUPPORTED -> DeviceTranslation("", T("The free local translator has no {lang}: choose another translation service.", "lang" to name(lang)))
                 State.READY -> try {
                     DeviceTranslation(MlTranslate.translate(lang, text), null)
                 } catch (e: Exception) {
                     DeviceTranslation("", (e.cause ?: e).message ?: e.javaClass.simpleName)
                 }
-                State.DOWNLOADING -> DeviceTranslation("", T("Downloading {lang} for the free local translator…", "lang" to name))
+                State.DOWNLOADING -> DeviceTranslation("", T("Downloading {lang} for the free local translator…", "lang" to name(lang)))
                 else -> {
                     startDownload(lang)
                     DeviceTranslation("", T("The language isn't on this phone yet: open Translator to download it."))
                 }
             }
         }
+
+        /** The language's display name, asked only when a message needs it (not on every translated line). */
+        private fun name(code: String): String =
+            app.vitranslator.phone.App.core.languages().firstOrNull { it.code == code }?.name ?: code
     }
 }
