@@ -1,0 +1,83 @@
+# Every push and pull request: the native libraries (chiaki-ng), the unit tests and a debug APK.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: The shared core's commit
+        id: core
+        run: echo "ref=$(grep -v '^#' native/core.ref | grep -v '^$' | tail -n1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          repository: vi-translator/vi-translator-client-core
+          ref: ${{ steps.core.outputs.ref }}
+          path: core-src
+
+      - name: Rust for the shared core
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libclang-dev
+          echo "VIT_CORE_DIR=$GITHUB_WORKSPACE/core-src" >> "$GITHUB_ENV"
+          echo "core_sha=$(git -C core-src rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Tools for chiaki-ng
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build protobuf-compiler python3-protobuf
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: The chiaki-ng, libusb and libuvc commits
+        id: chiaki
+        run: |
+          echo "sha=$(git -C third-party/chiaki-ng rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "usb=$(git -C third-party/libusb rev-parse --short HEAD)-$(git -C third-party/libuvc rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Native libraries (cached by their sources)
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: native/out
+          key: native-${{ steps.chiaki.outputs.sha }}-${{ steps.chiaki.outputs.usb }}-${{ env.core_sha }}-${{ hashFiles('native/CMakeLists.txt', 'native/build.sh', 'native/jni/**', 'native/uvc/**', 'native/cmake/**') }}
+
+      - name: Build the native libraries
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: native/build.sh
+
+      - name: The core's Kotlin bindings in the repository match its library
+        run: |
+          git diff --exit-code -- app/src/main/kotlin/app/vitranslator/core/ || {
+            echo "::error::app/src/main/kotlin/app/vitranslator/core/vi_translator_ffi.kt differs from the core's at native/core.ref: commit the copied file"; exit 1; }
+
+      - name: Tests and the debug APK
+        run: ./gradlew --no-daemon testGithubDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vi-translator-android-debug
+          path: app/build/outputs/apk/github/debug/app-github-debug.apk
+          if-no-files-found: error
