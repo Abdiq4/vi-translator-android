@@ -3,8 +3,9 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, manus-optimized]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
