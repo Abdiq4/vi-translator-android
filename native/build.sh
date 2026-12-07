@@ -42,6 +42,19 @@ done
 
 if [ -n "${VIT_CORE_DIR:-}" ]; then
   echo "== vi-translator-core from $VIT_CORE_DIR ($(git -C "$VIT_CORE_DIR" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+  PATCH="$NATIVE/patches/detroit-local-fusha.patch"
+  PACK="$NATIVE/detroit_ar_memory.jsonl"
+  [ -s "$PATCH" ] || { echo "missing Detroit core patch: $PATCH" >&2; exit 1; }
+  [ -s "$PACK" ] || { echo "missing Detroit Arabic pack: $PACK" >&2; exit 1; }
+  cp "$PACK" "$VIT_CORE_DIR/ffi/src/detroit_ar_memory.jsonl"
+  if git -C "$VIT_CORE_DIR" apply --reverse --check "$PATCH" >/dev/null 2>&1; then
+    echo "== Detroit core patch already applied"
+  elif git -C "$VIT_CORE_DIR" apply --check "$PATCH"; then
+    git -C "$VIT_CORE_DIR" apply "$PATCH"
+  else
+    echo "Detroit core patch does not apply to this core revision" >&2
+    exit 1
+  fi
   ARGS=()
   for ABI in $ABIS; do ARGS+=(-t "$ABI"); done
   # (its own target folder: the core's checkout may also be built for the desktop)

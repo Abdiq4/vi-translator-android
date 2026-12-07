@@ -1,0 +1,407 @@
+diff --git a/ffi/src/lib.rs b/ffi/src/lib.rs
+index ed1cb33..389f66f 100644
+--- a/ffi/src/lib.rs
++++ b/ffi/src/lib.rs
+@@ -9,14 +9,14 @@
+ use std::collections::HashMap;
+ use std::path::PathBuf;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+-use std::sync::{Arc, Mutex, mpsc};
++use std::sync::{Arc, Mutex, OnceLock, mpsc};
+ use std::time::Duration;
+ 
+ use vi_translator_core::config::Config;
+ use vi_translator_core::engine::{self, AreaRead, Input};
+ use vi_translator_core::frame::FrameData;
+ use vi_translator_core::live::Live;
+-use vi_translator_core::memory::Memory;
++use vi_translator_core::memory::{Entry, Memory};
+ use vi_translator_core::ocr::{Crop, Ocr, RawWord, TextEngine, Word};
+ use vi_translator_core::lan_page::LivePage;
+ use vi_translator_core::snapshot;
+@@ -25,6 +25,30 @@ use vi_translator_core::{Paths, Sink, langs, sync, tv};
+ 
+ uniffi::setup_scaffolding!();
+ 
++static DETROIT_AR_PACK: OnceLock<Vec<Entry>> = OnceLock::new();
++
++fn detroit_ar_pack() -> Vec<Entry> {
++    DETROIT_AR_PACK.get_or_init(|| {
++        include_str!("detroit_ar_memory.jsonl")
++            .lines()
++            .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
++            .collect()
++    }).clone()
++}
++
++#[cfg(test)]
++mod detroit_pack_tests {
++    use super::detroit_ar_pack;
++
++    #[test]
++    fn bundled_arabic_pack_is_complete_and_keeps_model_ids() {
++        let entries = detroit_ar_pack();
++        assert_eq!(entries.len(), 18_686);
++        assert!(entries.iter().all(|e| e.source == "detroit-local"));
++        assert!(entries.iter().any(|e| e.en == "URS12" && e.ar == "URS12"));
++    }
++}
++
+ mod ps;
+ mod xbox;
+ pub mod stream;
+@@ -507,6 +531,10 @@ impl Engine {
+         // (within the menus' ranges and choices: settings_schema.rs)
+         let app = if cfg!(target_os = "ios") { "ios" } else { "android" };
+         vi_translator_core::settings_schema::clean_patch(&mut patch, vi_translator_core::phrases::Platform::from_name(app));
++        if c.game() == "detroit" {
++            patch.insert("engine".into(), serde_json::json!("memory"));
++            patch.insert("target_lang".into(), serde_json::json!("ar"));
++        }
+         let mut v = serde_json::to_value(&*c).map_err(failed)?;
+         if let Some(o) = v.as_object_mut() {
+             o.extend(patch);
+@@ -594,16 +622,46 @@ impl Engine {
+         if !langs::LANGS.iter().any(|l| l.code == language) {
+             return Err(failed(format!("no language {language}")));
+         }
++        let previous_game = self.game();
++        let restore_path = self.paths.data.join("detroit-restore.json");
++        let leaving_detroit = previous_game == "detroit" && game != "detroit";
++        let mut restored: Option<serde_json::Value> = None;
++        if game == "detroit" && previous_game != "detroit" && !restore_path.exists() {
++            let c = self.cfg.lock().unwrap();
++            let saved = serde_json::json!({ "engine": c.engine.clone(), "target_lang": c.target_lang.clone() });
++            vi_translator_core::config::write_atomic(&restore_path, saved.to_string().as_bytes()).map_err(failed)?;
++        }
++        if leaving_detroit {
++            restored = std::fs::read_to_string(&restore_path).ok().and_then(|s| serde_json::from_str(&s).ok());
++        }
++        let target_lang = if game == "detroit" { "ar".to_string() } else if leaving_detroit {
++            restored.as_ref().and_then(|v| v["target_lang"].as_str()).unwrap_or(language.as_str()).to_string()
++        } else { language };
++        let engine = if game == "detroit" { Some("memory".to_string()) } else if leaving_detroit {
++            Some(restored.as_ref().and_then(|v| v["engine"].as_str()).unwrap_or("local").to_string())
++        } else { None };
+         {
+             let mut c = self.cfg.lock().unwrap();
+-            // (another game: the profile it was last played with, else its built-in one. The same game: the profile
+-            // in use stays — a copy of the player's own was put back to the built-in one at every start)
+             if c.game() != game {
+-                c.profile = c.game_profiles.get(&game).cloned().unwrap_or(game);
++                c.profile = c.game_profiles.get(&game).cloned().unwrap_or(game.clone());
+                 c.profile_rev += 1;
+             }
+         }
+-        self.update_config(serde_json::json!({ "target_lang": language }).to_string())?;
++        let mut patch = serde_json::json!({ "target_lang": target_lang });
++        if let Some(engine) = engine { patch["engine"] = serde_json::json!(engine); }
++        self.update_config(patch.to_string())?;
++        {
++            let mut memory = self.memory.lock().unwrap();
++            memory.set_lang(&target_lang);
++            if game == "detroit" {
++                let entries = detroit_ar_pack();
++                if entries.len() < 10_000 { return Err(failed(format!("Detroit Arabic pack is incomplete: {} entries", entries.len()))); }
++                memory.set_local_pack("ar", entries);
++            } else {
++                memory.clear_local_pack();
++            }
++        }
++        if leaving_detroit { let _ = std::fs::remove_file(restore_path); }
+         self.start_sync();
+         Ok(())
+     }
+diff --git a/src/config.rs b/src/config.rs
+index 7e20a18..5b9841f 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -793,7 +793,7 @@ impl Default for Profile {
+ 
+ /// The app's own built-in profiles, in the order they are listed (the server can add more games:
+ /// `Config::server_games`).
+-pub const BUILTINS: [&str; 1] = ["gta6"];
++pub const BUILTINS: [&str; 2] = ["gta6", "detroit"];
+ 
+ /// GTA VI's own text look: white, medium weight (the font sets it: not bold), a soft shadow, no
+ /// outline — measured against the game's subtitles on gameplay frames.
+@@ -881,6 +881,56 @@ pub fn builtin_profile(id: &str) -> Option<Profile> {
+             timing: Timing::default(),
+             fx: Default::default(),
+         }),
++        "detroit" => Some(Profile {
++            id: "detroit".into(),
++            name: "Detroit: Become Human".into(),
++            game: "detroit".into(),
++            areas: vec![Area {
++                id: "subtitles".into(),
++                name: "Subtitles".into(),
++                centered_only: true,
++                x: 0.08,
++                y: 0.78,
++                w: 0.84,
++                h: 0.17,
++                placement: "custom".into(),
++                // Put Arabic above the original PS5 captions rather than covering them.
++                out_x: 0.05,
++                out_y: 0.59,
++                out_w: 0.90,
++                out_h: 0.18,
++                out_valign: "bottom".into(),
++                out_halign: "center".into(),
++                text_pos: "bottom-center".into(),
++                background: "none".into(),
++                font_family: "IBM Plex Sans Arabic".into(),
++                font_scale: 1.0,
++                style: Some(Style {
++                    font_family: "IBM Plex Sans Arabic".into(),
++                    font_size: 30.0,
++                    bold: true,
++                    bg_opacity: 0.0,
++                    outline_width: 1.6,
++                    outline_color: "#000000".into(),
++                    shadow: true,
++                    ..Style::default()
++                }),
++                ..Area::default()
++            }],
++            style: Style {
++                font_family: "IBM Plex Sans Arabic".into(),
++                font_size: 30.0,
++                bold: true,
++                bg_opacity: 0.0,
++                outline_width: 1.6,
++                outline_color: "#000000".into(),
++                shadow: true,
++                ..Style::default()
++            },
++            pages: ProfileOpts::default(),
++            timing: Timing::default(),
++            fx: Default::default(),
++        }),
+         _ => None,
+     }
+ }
+@@ -2038,7 +2088,7 @@ mod profile_tests {
+             "profile_opts":{"mission_failed":true,"pause_menu":false}}"#).unwrap();
+         c.normalize();
+         assert_eq!(c.profile, "gta6");
+-        assert_eq!(c.builtins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["gta6"]);
++        assert_eq!(c.builtins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["gta6", "detroit"]);
+         assert_eq!(c.profiles[0].game, "gta6");
+         // a file from before profiles
+         let mut old: Config = serde_json::from_str(r#"{"profile":"gta5","areas":[{"id":"subtitles","name":"Subtitles","y":0.5}]}"#).unwrap();
+@@ -2080,6 +2130,18 @@ mod profile_tests {
+         assert_eq!(c.profile, "gta6", "an unknown profile falls back to a built-in one");
+     }
+ 
++    #[test]
++    fn detroit_is_a_builtin_with_plex_and_a_subtitle_only_area() {
++        assert!(BUILTINS.contains(&"detroit"));
++        let p = builtin_profile("detroit").expect("Detroit profile");
++        assert_eq!(p.game, "detroit");
++        assert_eq!(p.areas.len(), 1);
++        assert_eq!(p.areas[0].id, "subtitles");
++        assert!(p.areas[0].centered_only);
++        assert_eq!(p.areas[0].font_family, "IBM Plex Sans Arabic");
++        assert!(p.areas[0].out_y + p.areas[0].out_h <= p.areas[0].y);
++    }
++
+     #[test]
+     fn a_profile_with_an_arabic_name_keeps_its_name_and_fonts() {
+         let mut c = Config::default();
+diff --git a/src/memory.rs b/src/memory.rs
+index f562c20..a8d3151 100644
+--- a/src/memory.rs
++++ b/src/memory.rs
+@@ -61,6 +61,10 @@ pub struct Memory {
+     /// the downloaded translations are used (VI Translator's ready translations, `Config::shared_translations`):
+     /// off, they're kept in `packs` but not in the map, and only the player's own lines are found
+     use_packs: bool,
++    /// A bundled game dictionary, independent of server packs and kept across reloads.
++    local_pack: Option<(String, Vec<Entry>)>,
++    /// Exact game lines distinguish UI labels from dialogue that normalise to the same generic key.
++    local_exact: HashMap<String, Entry>,
+     /// the near match found for recent texts (None: none close enough), until the memory changes
+     near_cache: std::cell::RefCell<HashMap<String, Option<String>>>,
+ }
+@@ -77,7 +81,7 @@ const NEAR_TRIES: usize = 600;
+ fn rank(source: &str) -> u8 {
+     match source {
+         "reviewed" => 6,
+-        "phrasebook" => 5,
++        "phrasebook" | "detroit-local" => 5,
+         "claude" | "openai" => 4,
+         "deepl" | "azure" | "google" => 3,
+         "libre" => 2,
+@@ -218,6 +222,11 @@ pub fn key_of(line: &str) -> String {
+     out.join(" ")
+ }
+ 
++/// A local pack's exact line, preserving case and punctuation while ignoring OCR spacing noise.
++fn exact_line_key(line: &str) -> String {
++    line.split_whitespace().collect::<Vec<_>>().join(" ")
++}
++
+ fn similarity(a: &str, b: &str) -> f64 {
+     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+     if a.is_empty() || b.is_empty() {
+@@ -353,7 +362,7 @@ impl Memory {
+                 }
+             }
+         }
+-        let mut m = Self { dir, lang: lang.to_string(), path, map: HashMap::new(), index: HashMap::new(), hits: 0, misses: 0, hit_ms: 0.0, miss_ms: 0.0, packs: HashMap::new(), use_packs: true, near_cache: Default::default() };
++        let mut m = Self { dir, lang: lang.to_string(), path, map: HashMap::new(), index: HashMap::new(), hits: 0, misses: 0, hit_ms: 0.0, miss_ms: 0.0, packs: HashMap::new(), use_packs: true, local_pack: None, local_exact: HashMap::new(), near_cache: Default::default() };
+         for (k, e) in map {
+             m.insert(k, e);
+         }
+@@ -460,6 +469,10 @@ impl Memory {
+     /// The remembered Arabic for this line (with this frame's icons and colours) and its source.
+     /// A near match (another line, a little different) gets this line's number: see `renumbered`.
+     pub fn get(&self, line: &str, icons: &[String], phrases: &[(String, String)]) -> Option<(Segments, String)> {
++        if let Some(e) = self.local_exact.get(&exact_line_key(line)) {
++            let ar = renumbered(&e.ar, line)?;
++            return Some((fill(&ar, icons, phrases), e.source.clone()));
++        }
+         let key = key_of(line);
+         if key.is_empty() {
+             return None;
+@@ -650,11 +663,17 @@ impl Memory {
+     /// Read the memory file for `lang` again, with the downloads kept (and used, when they are).
+     fn reload(&mut self, lang: &str) {
+         let (h, m, hm, mm) = (self.hits, self.misses, self.hit_ms, self.miss_ms);
+-        let (packs, use_packs) = (std::mem::take(&mut self.packs), self.use_packs);
++        let (packs, use_packs, local_pack) = (
++            std::mem::take(&mut self.packs),
++            self.use_packs,
++            self.local_pack.take(),
++        );
+         *self = Self::load(self.dir.clone(), lang);
+         (self.hits, self.misses, self.hit_ms, self.miss_ms) = (h, m, hm, mm);
+         self.use_packs = use_packs;
++        self.local_pack = local_pack;
+         self.take_packs(packs);
++        self.apply_local_pack();
+     }
+ 
+     /// The target language this memory is for.
+@@ -706,6 +725,40 @@ impl Memory {
+         self.packs.insert(lang.to_string(), entries);
+     }
+ 
++    /// Add the app-bundled offline translation dictionary for one game.
++    pub fn set_local_pack(&mut self, lang: &str, entries: Vec<Entry>) {
++        self.clear_local_pack();
++        let entries = entries.into_iter().filter_map(|mut e| {
++            if exact_line_key(&e.en).is_empty() || e.ar.trim().is_empty() { return None; }
++            e.source = "detroit-local".into();
++            Some(e)
++        }).collect();
++        self.local_pack = Some((lang.to_string(), entries));
++        self.apply_local_pack();
++    }
++
++    /// Remove the currently bundled game dictionary when leaving that game.
++    pub fn clear_local_pack(&mut self) {
++        if self.local_pack.take().is_some() {
++            // Rebuild from disk and shared packs so any player translation shadowed by Detroit is restored.
++            let lang = self.lang.clone();
++            self.reload(&lang);
++        }
++    }
++
++    fn apply_local_pack(&mut self) {
++        self.local_exact.clear();
++        let Some((lang, entries)) = self.local_pack.clone() else { return; };
++        if lang != self.lang { return; }
++        for mut e in entries {
++            self.local_exact.insert(exact_line_key(&e.en), e.clone());
++            e.en = key_of(&e.en);
++            if self.map.get(&e.en).is_none_or(|old| rank(&old.source) <= rank(&e.source)) {
++                self.insert(e.en.clone(), e);
++            }
++        }
++    }
++
+     /// Rewrite the memory file without the lines for these English keys (if it has any).
+     fn drop_from_file(&self, keys: &std::collections::HashSet<&str>) {
+         let kind = format!("memory/{}", self.lang);
+@@ -851,6 +904,33 @@ mod tests {
+         let _ = std::fs::remove_dir_all(&path);
+     }
+ 
++    #[test]
++    fn bundled_local_game_pack_is_offline_independent_and_cleared_on_exit() {
++        let path = tmp();
++        let _ = std::fs::remove_dir_all(&path);
++        let mut m = Memory::load(path.clone(), "ar");
++        m.put("Take cover!", &vec![("ترجمتي الشخصية".into(), None)], "local");
++        m.set_local_pack("ar", vec![
++            Entry { en: "Take cover!".into(), ar: "احتمِ بساترًا!".into(), source: "reviewed".into() },
++            Entry { en: "Open".into(), ar: "افتح".into(), source: "reviewed".into() },
++            Entry { en: "OPEN".into(), ar: "مفتوح".into(), source: "reviewed".into() },
++        ]);
++        assert_eq!(m.get("take cover", &[], &[]).unwrap().1, "detroit-local");
++        assert_eq!(text(&m.get("Open", &[], &[]).unwrap().0), "افتح");
++        assert_eq!(text(&m.get("OPEN", &[], &[]).unwrap().0), "مفتوح");
++        m.use_shared(false);
++        assert_eq!(m.get("Take cover!", &[], &[]).unwrap().1, "detroit-local");
++        m.set_lang("fr");
++        assert!(m.get("take cover", &[], &[]).is_none());
++        m.set_lang("ar");
++        assert_eq!(m.get("take cover", &[], &[]).unwrap().1, "detroit-local");
++        m.clear_local_pack();
++        let restored = m.get("take cover", &[], &[]).unwrap();
++        assert_eq!(restored.1, "local");
++        assert_eq!(text(&restored.0), "ترجمتي الشخصية");
++        let _ = std::fs::remove_dir_all(&path);
++    }
++
+     #[test]
+     fn remembers_with_new_icons_and_colours_and_survives_restart() {
+         let path = tmp();
+diff --git a/src/sync.rs b/src/sync.rs
+index 52bce6e..f8d0cea 100644
+--- a/src/sync.rs
++++ b/src/sync.rs
+@@ -65,6 +65,20 @@ fn game(c: &Config) -> Option<String> {
+     Some(c.game())
+ }
+ 
++fn sync_enabled(game: &str) -> bool { game != "detroit" }
++
++#[cfg(test)]
++mod detroit_sync_tests {
++    use super::sync_enabled;
++
++    #[test]
++    fn only_detroit_bypasses_shared_server_sync() {
++        assert!(!sync_enabled("detroit"));
++        assert!(sync_enabled("gta6"));
++        assert!(sync_enabled("other-game"));
++    }
++}
++
+ /// Use what was downloaded before (works offline), then keep it up to date.
+ pub fn run(sink: Arc<dyn Sink>, cfg: Arc<Mutex<Config>>, memory: Arc<Mutex<Memory>>, paths: Paths) {
+ 
+@@ -91,7 +105,9 @@ pub fn run(sink: Arc<dyn Sink>, cfg: Arc<Mutex<Config>>, memory: Arc<Mutex<Memor
+                 // (the game or language as they are now: they may have changed again meanwhile)
+                 let now = cfg.lock().unwrap().clone();
+                 last = (now.game(), now.target_lang.clone());
+-                load_cached(&*sink, &cfg, &memory, &paths, &last.0, &last.1);
++                if sync_enabled(&last.0) {
++                    load_cached(&*sink, &cfg, &memory, &paths, &last.0, &last.1);
++                }
+                 next_download = Instant::now();
+             }
+         }
+@@ -102,7 +118,7 @@ pub fn run(sink: Arc<dyn Sink>, cfg: Arc<Mutex<Config>>, memory: Arc<Mutex<Memor
+         // (the settings as they are after the waits)
+         let c = cfg.lock().unwrap().clone();
+         if let (Some(url), Some(g)) = (server(&c), game(&c)) {
+-            if Instant::now() >= next_download {
++            if sync_enabled(&g) && Instant::now() >= next_download {
+                 next_download = Instant::now() + DOWNLOAD_EVERY;
+                 download(&http, &url, &*sink, &cfg, &memory, &paths, &g, &c.target_lang);
+             }

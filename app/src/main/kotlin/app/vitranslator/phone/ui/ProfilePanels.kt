@@ -55,6 +55,9 @@ class ProfilePanel(h: Host) : Panel(h) {
         add(k.h3(T("Game profile")))
         add(k.muted(T("A profile holds a game's read areas, how its translations look, and the game's own pages it translates. Built-in profiles can't be changed: make a copy to adjust one.")))
         val p = cfg.activeProfile() ?: return
+        if (p.optString("game") == "detroit") {
+            add(k.card(12, k.muted("تعريب مجتمعي بالعربية الفصحى، مخصّص للاستخدام والتوزيع غير التجاريين لأغراض تحريرية ومجتمعية، بإذن Quantic Dream. اللعبة والعلامة التجارية تعودان إلى Quantic Dream؛ هذا المشروع غير رسمي ولا يعني اعتماد الشركة له.")))
+        }
         val opts = mutableListOf<Pair<String, String>>()
         opts += (Kit.GROUP + "b") to T("Built-in")
         cfg.builtins().forEach { opts += it.optString("id") to it.optString("name") }
