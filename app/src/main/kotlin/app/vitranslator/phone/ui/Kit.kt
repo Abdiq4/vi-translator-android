@@ -527,19 +527,23 @@ class Kit(val ctx: Context, val dark: Boolean) {
 
     companion object {
         /**
-         * A font bundled with the shared core (uiFont: the TV page's fonts, SIL Open Font License), as a
-         * file in the app's cache that Typeface can open; written once per core version. Null in a build
-         * without the core's library (the system's font is used).
+         * A font bundled with the shared core (uiFont) or this app's assets, as a file in the app's
+         * cache that Typeface can open. The local assets let the phone include fonts independently
+         * of the shared core's font catalogue.
          */
         fun fontFile(ctx: Context, file: String): java.io.File? = synchronized(this) {
             try {
                 val f = java.io.File(ctx.cacheDir, "fonts/" + app.vitranslator.core.coreVersion() + "/" + file)
                 if (!f.exists()) {
-                    val bytes = app.vitranslator.core.uiFont(file) ?: return null
                     f.parentFile?.mkdirs()
                     // (whole or not at all: another screen may open it at once)
                     val tmp = java.io.File(f.path + ".tmp")
-                    tmp.writeBytes(bytes)
+                    val bytes = try { app.vitranslator.core.uiFont(file) } catch (_: Throwable) { null }
+                    if (bytes != null) {
+                        tmp.writeBytes(bytes)
+                    } else {
+                        ctx.assets.open("fonts/$file").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                    }
                     tmp.renameTo(f)
                 }
                 f

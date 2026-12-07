@@ -240,6 +240,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
     }
 
     private fun fontFor(name: String, bold: Boolean) = when {
+        name.startsWith("IBM Plex Sans Arabic") -> k.font(if (bold) "IBMPlexSansArabic-Bold.ttf" else "IBMPlexSansArabic-Regular.ttf")
         name.startsWith("Lalezar") -> k.font("Lalezar-Regular.ttf")
         name.startsWith("Changa") -> k.font("Changa.ttf")
         name.startsWith("Cairo") -> k.font("Cairo.ttf")

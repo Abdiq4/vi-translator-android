@@ -165,7 +165,7 @@ class LiveFull(
             text = l.translated.ifEmpty { "…" }
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-            typeface = if (rtl) k.font("Tajawal-Bold.ttf") else k.bold
+            typeface = if (rtl) k.font("IBMPlexSansArabic-Bold.ttf") else k.bold
             setLineSpacing(0f, 1.2f)
             textDirection = if (rtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
         })

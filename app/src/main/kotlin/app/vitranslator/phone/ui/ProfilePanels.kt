@@ -28,6 +28,7 @@ object Fonts {
         if (withDefault != null) o += "" to withDefault
         o += (Kit.GROUP + "bundled") to T("Included with the app")
         for (f in bundled) o += f.optString("name") to "${f.optString("name")} — ${T(f.optString("note"))}"
+        o += "IBM Plex Sans Arabic" to "IBM Plex Sans Arabic — ${T("Included with the app")}"
         // (any other font the core bundles)
         for (n in core) if (bundled.none { it.optString("name") == n }) o += n to n
         return o
@@ -36,6 +37,7 @@ object Fonts {
     /** a font's look ("Noto Sans Arabic" is drawn from "Noto Sans Arabic Medium"'s file too) */
     fun face(k: Kit, name: String): Typeface? {
         if (name.isEmpty()) return null
+        if (name.startsWith("IBM Plex Sans Arabic")) return k.font("IBMPlexSansArabic-Regular.ttf")
         val f = bundled.firstOrNull { name.startsWith(it.optString("name")) || it.optString("name").startsWith(name) } ?: return null
         return f.optString("file").takeIf { it.isNotEmpty() }?.let { k.font(it) }
     }

@@ -133,7 +133,9 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         source = s
         Live.set(Live.State.STARTING, null)
         val pm = getSystemService(PowerManager::class.java)
-        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vit:translate").apply { acquire(6 * 60 * 60 * 1000L) }
+        // Hold CPU awake for the whole foreground translation session. A six-hour timeout used to
+        // silently remove this protection during longer sessions; onDestroy releases it explicitly.
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vit:translate").apply { acquire() }
         // Wi-Fi without power saving, also with the screen off. Android's low-latency lock (10+) only
         // works while the app is in front with the screen on: on its own, the screen off put Wi-Fi back
         // in power save, and a 1080p+ stream then came in bursts, late (Huawei P30, Android 10). The
