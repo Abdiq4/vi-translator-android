@@ -38,6 +38,11 @@ class PlayPanel(h: Host) : Panel(h) {
     private val stats: TextView
     /** the stream line (stream_stats): the Remote Play stream's fps, decode time, losses, bitrate, picture and decoder */
     private val streamLine: TextView
+    private var diagnosticsDialog: Dialog? = null
+    private var diagnosticsText: TextView? = null
+    private var diagnosticsPending = false
+    private var diagnosticsTicks = 0
+    private var currentStreamLine = ""
 
     /**
      * The translations over the picture as the TVs draw them: the core's own TV page, loaded from
@@ -184,6 +189,9 @@ class PlayPanel(h: Host) : Panel(h) {
         add(glance)
         add(start.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(14) } })
         add(startNote)
+        add(k.button(T("Diagnostics")) { showDiagnostics() }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(8) }
+        })
 
         // ---- the quick switches (the desktop header's): over the game, and the live translations
         val overlays = toggleCard(R.drawable.ic_show, T("Overlays"), cfg.bool("overlays_enabled", true)) {
@@ -300,6 +308,91 @@ class PlayPanel(h: Host) : Panel(h) {
         lines()
     }
 
+    private fun showDiagnostics() {
+        val report = k.text(T("Loading diagnostics…"), k.base - 1f, k.text).apply {
+            textDirection = View.TEXT_DIRECTION_LTR
+            setTextIsSelectable(true)
+        }
+        val dialog = k.dialog(k.card(18,
+            k.text(T("Performance diagnostics"), k.base + 2f, k.text, k.heavy),
+            k.muted(T("Local report only. Nothing is sent automatically."), small = true).apply { setPadding(0, k.dp(6), 0, k.dp(10)) },
+            k.scroll(report).apply { layoutParams = LinearLayout.LayoutParams(-1, k.dp(300)) },
+            k.gap(12),
+            k.row(
+                k.grow(k.button(T("Close")) { diagnosticsDialog?.dismiss() }),
+                k.grow(k.button(T("Copy report"), primary = true) {
+                    val cm = h.act.getSystemService(android.content.ClipboardManager::class.java)
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("VI Translator diagnostics", report.text))
+                    android.widget.Toast.makeText(h.act, T("Copied."), android.widget.Toast.LENGTH_SHORT).show()
+                }),
+            ),
+        ))
+        diagnosticsText = report
+        diagnosticsDialog = dialog
+        diagnosticsTicks = 0
+        dialog.setOnDismissListener { if (diagnosticsDialog === dialog) diagnosticsDialog = null }
+        dialog.show()
+        refreshDiagnostics()
+    }
+
+    /** Collect the native core's potentially blocking statistics away from the UI thread. */
+    private fun refreshDiagnostics() {
+        val target = diagnosticsText ?: return
+        if (diagnosticsPending) return
+        diagnosticsPending = true
+        h.io {
+            val r = App.reader
+            val ss = App.streamStats
+            val power = h.act.getSystemService(android.os.PowerManager::class.java)
+            val thermal = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                try { power.currentThermalStatus } catch (_: Exception) { -1 }
+            } else -1
+            val thermalName = when (thermal) {
+                -1 -> T("Unavailable")
+                0 -> T("None")
+                1 -> T("Light")
+                2 -> T("Moderate")
+                3 -> T("Severe")
+                4 -> T("Critical")
+                5 -> T("Emergency")
+                6 -> T("Shutdown")
+                else -> thermal.toString()
+            }
+            val screenSample = when (r?.sampleScreenInteractive) {
+                true -> T("On")
+                false -> T("Off")
+                null -> T("No sample yet")
+            }
+            val profile = cfg.activeProfile()
+            val game = profile?.optString("game").orEmpty().ifEmpty { T("Unknown") }
+            val perf = try { App.core.perfJson() } catch (e: Exception) { "Unavailable: ${e.message}" }
+            val memory = try { App.core.memoryStatsJson() } catch (e: Exception) { "Unavailable: ${e.message}" }
+            val stream = if (ss == null) T("No active stream") else listOf(
+                currentStreamLine,
+                "${ss.width}×${ss.height} ${ss.codec} ${ss.decoder}".trim(),
+                "received=${ss.received}, decoded=${ss.decoded}, lost=${ss.lost}, bad=${ss.bad}",
+                "decode_avg_ms=" + if (ss.decodeCount > 0) String.format(java.util.Locale.ROOT, "%.2f", ss.decodeUs / 1000.0 / ss.decodeCount) else "—",
+            ).filter { it.isNotBlank() }.joinToString("\n")
+            val text = listOf(
+                "VI Translator diagnostics",
+                "time=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())}",
+                "state=${Live.state}; source=${Prefs(h.act).console}; profile=${profile?.optString("name") ?: "—"}; game=$game",
+                "screen_at_sample=$screenSample; thermal_now=$thermalName; thermal_at_sample=${r?.sampleThermalStatus ?: -1}",
+                "read_count=${r?.read ?: 0}; offered=${r?.offered ?: 0}; recent_read_fps=" + (r?.recentReadFps?.let { String.format(java.util.Locale.ROOT, "%.2f", it) } ?: "—"),
+                "last_read_ms=${r?.lastMs ?: 0}; frame=${r?.frameSize ?: "—"}; sample_elapsed_ms=${r?.sampleAtElapsedMs ?: 0}",
+                "cpu_wake_lock=${TranslateService.instance?.cpuWakeLockHeld ?: false}",
+                "stream:\n$stream",
+                "core_performance_json=$perf",
+                "translation_memory_json=$memory",
+                "note=This report stays on-device unless you choose to copy/share it.",
+            ).joinToString("\n")
+            h.ui {
+                diagnosticsPending = false
+                if (diagnosticsText === target && diagnosticsDialog?.isShowing == true) target.text = text
+            }
+        }
+    }
+
     private fun stageMessage() {
         stageMsg.removeAllViews()
         val on = Prefs(h.act).preview
@@ -362,6 +455,7 @@ class PlayPanel(h: Host) : Panel(h) {
 
     override fun tick() {
         fullState()
+        if (diagnosticsDialog?.isShowing == true && ++diagnosticsTicks % 3 == 0) refreshDiagnostics()
         // (the TVs' online dots: asked again every few seconds)
         if (++ticks % 3 == 0) listTvs()
         val r = App.reader
@@ -370,6 +464,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val ss = App.streamStats
         val reading = r != null && Live.state == Live.State.READING
         val line = if (ss != null && reading) ss.line(android.os.SystemClock.elapsedRealtime(), r!!.shown) else ""
+        if (line.isNotEmpty()) currentStreamLine = line
         // (the Xbox's Home check, also while paused: what the console says is in front, or why it can't be asked)
         val check = Live.xboxCheck?.takeIf { reading }?.let { T("Xbox in front: {app}", "app" to it) }
         // (the capture card: the picture it sends, "MJPEG 1920x1080@30", and the modes it tried before)

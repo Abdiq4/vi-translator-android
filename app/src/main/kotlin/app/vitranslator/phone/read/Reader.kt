@@ -42,6 +42,27 @@ class Reader(private val core: Core) {
     var lastMs = 0L
         private set
 
+    /** Actual completed read passes per second in the last five-second sampling window. */
+    @Volatile
+    var recentReadFps = 0.0
+        private set
+
+    /** Conditions observed when the latest throughput sample was recorded. */
+    @Volatile
+    var sampleScreenInteractive: Boolean? = null
+        private set
+
+    @Volatile
+    var sampleThermalStatus = -1
+        private set
+
+    @Volatile
+    var sampleAtElapsedMs = 0L
+        private set
+
+    private var sampleWindowAt = SystemClock.elapsedRealtime()
+    private var sampleWindowRead = 0L
+
     @Volatile
     var frameSize = ""
         private set
@@ -165,6 +186,18 @@ class Reader(private val core: Core) {
                 // (a hot phone reads less often: see heatFactor; the stream's read rate, when set, is the most)
                 nextAt = start + maxOf((wait.coerceIn(0, 2000) * heatFactor()).coerceAtMost(4000), opts.readIntervalMs)
                 read++
+                val sampleNow = SystemClock.elapsedRealtime()
+                val sampleElapsed = sampleNow - sampleWindowAt
+                if (sampleElapsed >= DIAGNOSTIC_WINDOW_MS) {
+                    recentReadFps = (read - sampleWindowRead) * 1000.0 / sampleElapsed
+                    sampleWindowRead = read
+                    sampleWindowAt = sampleNow
+                    sampleAtElapsedMs = sampleNow
+                    sampleScreenInteractive = try { power?.isInteractive } catch (_: Exception) { null }
+                    sampleThermalStatus = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        try { power?.currentThermalStatus ?: -1 } catch (_: Exception) { -1 }
+                    } else -1
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "reading failed", e)
                 nextAt = SystemClock.elapsedRealtime() + 1000
@@ -275,6 +308,7 @@ class Reader(private val core: Core) {
 
     companion object {
         private const val TAG = "Reader"
+        private const val DIAGNOSTIC_WINDOW_MS = 5_000L
 
         /** [r] at the display's thread priority (a stream's threads: as the system's own video players). */
         fun urgent(r: Runnable) = Runnable {

@@ -53,6 +53,7 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
 
     private val main = Handler(Looper.getMainLooper())
     private var wake: PowerManager.WakeLock? = null
+    val cpuWakeLockHeld: Boolean get() = wake?.isHeld == true
     private var wifi: WifiManager.WifiLock? = null
     private var wifiLowLatency: WifiManager.WifiLock? = null
     private var stream: PsStream? = null
